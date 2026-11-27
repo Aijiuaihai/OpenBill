@@ -168,6 +168,20 @@ function App() {
     setTransactions((current) => [transaction, ...current]);
   };
 
+  const handleBatchImport = (drafts: TransactionDraft[]) => {
+    const baseMs = Date.now();
+    const newTransactions: Transaction[] = drafts.map((draft, index) => {
+      const timestamp = new Date(baseMs - index).toISOString();
+      return {
+        ...draft,
+        id: createId(),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+    });
+    setTransactions((current) => [...newTransactions, ...current]);
+  };
+
   const handleUpdate = (id: string, draft: TransactionDraft) => {
     setTransactions((current) =>
       current.map((transaction) =>
@@ -378,8 +392,10 @@ function App() {
         />
         <DataTools
           backend={storageBackend}
+          transactions={transactions}
           onExport={exportBackup}
           onImport={handleImportBackup}
+          onBillImport={handleBatchImport}
         />
         {page === "dashboard" ? (
           <DashboardPage

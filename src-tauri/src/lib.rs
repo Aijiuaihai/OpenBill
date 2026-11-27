@@ -339,6 +339,8 @@ fn save_transactions(
 ) -> Result<(), String> {
     let mut conn = connection(&app)?;
     let tx = conn.transaction().map_err(|error| error.to_string())?;
+
+    // Ensure the user row exists (guard for edge cases).
     tx.execute(
         "
         INSERT OR IGNORE INTO users (id, name, kind, normalized_name, created_at, updated_at)
@@ -347,9 +349,33 @@ fn save_transactions(
         params![&user_id],
     )
     .map_err(|error| error.to_string())?;
-    tx.execute("DELETE FROM transactions WHERE user_id = ?1", params![&user_id])
-        .map_err(|error| error.to_string())?;
 
+    // Collect the IDs coming in from the frontend.
+    let incoming_ids: std::collections::HashSet<String> =
+        transactions.iter().map(|t| t.id.clone()).collect();
+
+    // Fetch current IDs in the DB for this user.
+    let existing_ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM transactions WHERE user_id = ?1")
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![&user_id], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        rows
+    };
+
+    // Delete rows that are no longer present in the incoming list.
+    for id in &existing_ids {
+        if !incoming_ids.contains(id) {
+            tx.execute("DELETE FROM transactions WHERE id = ?1", params![id])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+
+    // Upsert each incoming transaction (insert new, update changed).
     for transaction in transactions {
         tx.execute(
             "
@@ -357,6 +383,14 @@ fn save_transactions(
               id, user_id, amount, type, category, channel, note, date, created_at, updated_at
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(id) DO UPDATE SET
+              amount       = excluded.amount,
+              type         = excluded.type,
+              category     = excluded.category,
+              channel      = excluded.channel,
+              note         = excluded.note,
+              date         = excluded.date,
+              updated_at   = excluded.updated_at
             ",
             params![
                 transaction.id,
@@ -389,7 +423,7 @@ fn export_backup(app: AppHandle) -> Result<Backup, String> {
 
     Ok(Backup {
         version: 1,
-        exported_at: chrono_like_timestamp(),
+        exported_at: iso8601_now(),
         settings,
         users,
         transactions_by_user,
@@ -534,15 +568,8 @@ fn delete_user_data(app: AppHandle, user_id: String) -> Result<DeleteUserResult,
     Ok(DeleteUserResult { users, settings })
 }
 
-fn chrono_like_timestamp() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default();
-
-    format!("{seconds}")
+fn iso8601_now() -> String {
+    chrono::Utc::now().to_rfc3339()
 }
 
 pub fn run() {
